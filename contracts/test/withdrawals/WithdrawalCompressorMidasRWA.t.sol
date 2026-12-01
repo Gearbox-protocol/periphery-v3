@@ -33,12 +33,14 @@ import {Address} from "@openzeppelin/contracts/utils/Address.sol";
 import {Test} from "forge-std/Test.sol";
 import {WithdrawalCompressor} from "../../compressors/WithdrawalCompressor.sol";
 
-import {MidasGateway} from "@gearbox-protocol/integrations-v3/contracts/integrations/midas/MidasGateway.sol";
+import {
+    MidasRedemptionGateway
+} from "@gearbox-protocol/integrations-v3/contracts/integrations/midas/MidasRedemptionGateway.sol";
 import {MidasRedeemer} from "@gearbox-protocol/integrations-v3/contracts/integrations/midas/MidasRedeemer.sol";
 import {MidasLiquidator} from "@gearbox-protocol/integrations-v3/contracts/integrations/midas/MidasLiquidator.sol";
 import {
-    IMidasGatewayAdapter
-} from "@gearbox-protocol/integrations-v3/contracts/integrations/midas/interfaces/IMidasGatewayAdapter.sol";
+    IMidasRedemptionGatewayAdapter
+} from "@gearbox-protocol/integrations-v3/contracts/integrations/midas/interfaces/IMidasRedemptionGatewayAdapter.sol";
 import {
     MidasRedemptionVaultPhantomToken
 } from "@gearbox-protocol/integrations-v3/contracts/integrations/midas/MidasRedemptionVaultPhantomToken.sol";
@@ -49,6 +51,9 @@ import {
 import {
     IMidasAccessControl
 } from "@gearbox-protocol/integrations-v3/contracts/integrations/midas/interfaces/external/IMidasAccessControl.sol";
+import {
+    IRedemptionLogger
+} from "@gearbox-protocol/integrations-v3/contracts/integrations/common/interfaces/IRedemptionLogger.sol";
 
 import {LiquidationCompressor} from "../../compressors/LiquidationCompressor.sol";
 import {
@@ -76,16 +81,18 @@ interface IMidasRedemptionVaultExt {
         external
         view
         returns (address dataFeed, uint256 fee, uint256 allowance, bool stable);
-    function safeApproveRequest(uint256 requestId, uint256 newMTokenRate) external;
+    function approveRequest(uint256 requestId, uint256 newOutRate, bool isAvgRate) external;
     function requestRedeemer() external view returns (address);
 }
 
 interface IMidasGatewayExt {
     function greenlistedRole() external view returns (bytes32);
+    function redemptionLogger() external view returns (address);
 }
 
 interface IMidasAccessControlExt {
     function getRoleAdmin(bytes32 role) external view returns (bytes32);
+    function hasRole(bytes32 role, address account) external view returns (bool);
 }
 
 contract WithdrawalCompressorTest is Test {
@@ -128,12 +135,13 @@ contract WithdrawalCompressorTest is Test {
 
         for (uint256 i = 0; i < allowedAdapters.length; i++) {
             bytes32 cType = IVersion(allowedAdapters[i]).contractType();
-            if (cType == "ADAPTER::MIDAS_GATEWAY") {
+            if (cType == "ADAPTER::MIDAS_REDEEM_GATEWAY") {
                 address midasGateway = IAdapter(allowedAdapters[i]).targetContract();
-                midasLiquidator = MidasGateway(midasGateway).transferMaster();
+                midasLiquidator = MidasRedemptionGateway(midasGateway).transferMaster();
                 _grantGreenlistAdmin(midasGateway);
                 _grantGreenlist(midasGateway, user);
                 _grantGreenlist(midasGateway, creditAccount);
+                _allowGatewayInLogger(midasGateway);
             }
         }
     }
@@ -188,6 +196,15 @@ contract WithdrawalCompressorTest is Test {
         for (uint256 i = 0; i < withdrawableAssets.length; i++) {
             address token = withdrawableAssets[i].token;
             address withdrawalToken = withdrawableAssets[i].withdrawalPhantomToken;
+            // Fresh CA per asset so LiquidationCompressor does not pick a prior Midas phantom.
+            if (i > 0) {
+                creditAccount = ICreditFacadeV3(creditFacade).openCreditAccount(user, new MultiCall[](0), 0);
+                address gatewayForGl = MidasRedemptionVaultPhantomToken(withdrawalToken).gateway();
+                _grantGreenlist(gatewayForGl, creditAccount);
+            }
+            midasLiquidator = MidasRedemptionGateway(
+                MidasRedemptionVaultPhantomToken(withdrawalToken).gateway()
+            ).transferMaster();
             uint256 amount = 500000 * 10 ** IERC20Metadata(token).decimals();
             deal(token, creditAccount, amount);
 
@@ -201,7 +218,12 @@ contract WithdrawalCompressorTest is Test {
             IERC20(withdrawableAssets[i].underlying).balanceOf(creditAccount);
 
             {
-                uint256 debtAmount = requestableWithdrawal.outputs[0].amount
+                // Sum all USDC-denominated outputs so hybrid delayed-only legs still clear minDebt.
+                uint256 collateralAmount;
+                for (uint256 o = 0; o < requestableWithdrawal.outputs.length; ++o) {
+                    collateralAmount += requestableWithdrawal.outputs[o].amount;
+                }
+                uint256 debtAmount = collateralAmount
                     * (ICreditManagerV3(creditManager).liquidationThresholds(token) + 50) / 10000;
 
                 vm.prank(0x37305B1cD40574E4C5Ce33f8e8306Be057fD7341);
@@ -248,11 +270,17 @@ contract WithdrawalCompressorTest is Test {
             LiquidationData memory liquidationData =
                 lc.getLiquidationData(user, creditAccount, new PriceUpdate[](0));
 
-            vm.prank(user);
-            liquidationData.liquidationCall.target.call(liquidationData.liquidationCall.callData);
+            // Partial-liquidation bot pulls `requiredToken` from the liquidator (user).
+            vm.startPrank(user);
+            IERC20(liquidationData.requiredToken).approve(
+                liquidationData.liquidationCall.target, type(uint256).max
+            );
+            (bool liqOk,) = liquidationData.liquidationCall.target.call(liquidationData.liquidationCall.callData);
+            vm.stopPrank();
+            require(liqOk, "liquidation call failed");
 
-            MidasGateway(gateway).pendingRedeemers(creditAccount);
-            MidasGateway(gateway).pendingRedeemers(user);
+            MidasRedemptionGateway(gateway).pendingRedeemers(creditAccount);
+            MidasRedemptionGateway(gateway).pendingRedeemers(user);
 
             _fulfillWithdrawal(user, withdrawableAssets[i].withdrawalPhantomToken, requestableWithdrawal.claimableAt);
 
@@ -266,7 +294,7 @@ contract WithdrawalCompressorTest is Test {
                 target.call(callData);
             }
 
-            MidasGateway(gateway).pendingRedeemers(user);
+            MidasRedemptionGateway(gateway).pendingRedeemers(user);
         }
     }
 
@@ -276,11 +304,11 @@ contract WithdrawalCompressorTest is Test {
         if (cType == "PHANTOM_TOKEN::MIDAS_REDEMPTION") {
             vm.warp(block.timestamp + 3600);
             address gateway = MidasRedemptionVaultPhantomToken(withdrawalPhantomToken).gateway();
-            address midasRedemptionVault = MidasGateway(gateway).midasRedemptionVault();
+            address midasRedemptionVault = MidasRedemptionGateway(gateway).midasRedemptionVault();
             address mTokenDataFeed = IMidasRedemptionVaultExt(midasRedemptionVault).mTokenDataFeed();
             uint256 mTokenRate = IMidasDataFeed(mTokenDataFeed).getDataInBase18();
             address tokenOut = MidasRedemptionVaultPhantomToken(withdrawalPhantomToken).underlying();
-            address[] memory redeemers = MidasGateway(gateway).pendingRedeemers(forAccount);
+            address[] memory redeemers = MidasRedemptionGateway(gateway).pendingRedeemers(forAccount);
             for (uint256 i = 0; i < redeemers.length; ++i) {
                 address requestRedeemer = IMidasRedemptionVaultExt(midasRedemptionVault).requestRedeemer();
 
@@ -289,14 +317,22 @@ contract WithdrawalCompressorTest is Test {
                 vm.stopPrank();
 
                 uint256 requestId = MidasRedeemer(redeemers[i]).requestId();
-                vm.prank(0x2ACB4BdCbEf02f81BF713b696Ac26390d7f79A12);
-                IMidasRedemptionVaultExt(midasRedemptionVault).safeApproveRequest(requestId, mTokenRate);
+                // Fork-deployed vaults use DEFAULT_ADMIN as contract admin
+                vm.prank(0xd4195CF4df289a4748C1A7B6dDBE770e27bA1227);
+                IMidasRedemptionVaultExt(midasRedemptionVault).approveRequest(requestId, mTokenRate, false);
             }
         }
     }
 
+    function _allowGatewayInLogger(address midasGateway) internal {
+        address logger = IMidasGatewayExt(midasGateway).redemptionLogger();
+        if (logger == address(0)) return;
+        vm.prank(Ownable(logger).owner());
+        IRedemptionLogger(logger).setGatewayAllowed(midasGateway, true);
+    }
+
     function _grantGreenlistAdmin(address midasGateway) internal {
-        address accessControl = MidasGateway(midasGateway).accessControl();
+        address accessControl = MidasRedemptionGateway(midasGateway).accessControl();
         if (accessControl == address(0)) {
             return;
         }
@@ -312,7 +348,7 @@ contract WithdrawalCompressorTest is Test {
     }
 
     function _grantGreenlist(address midasGateway, address _user) internal {
-        address accessControl = MidasGateway(midasGateway).accessControl();
+        address accessControl = MidasRedemptionGateway(midasGateway).accessControl();
         if (accessControl == address(0)) {
             return;
         }

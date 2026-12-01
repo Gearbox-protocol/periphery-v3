@@ -31,13 +31,7 @@ import {LiquidationData, LiquidationLib, LiquidationOutput, RWALiquidatorInfo} f
 import {LiquidationPriceUpdates} from "../libraries/LiquidationPriceUpdates.sol";
 
 import {AP_LIQUIDATION_COMPRESSOR} from "../libraries/Literals.sol";
-
-struct VersionInfo {
-    uint256 latest;
-    mapping(uint256 majorVersion => uint256) latestByMajor;
-    mapping(uint256 minorVersion => uint256) latestByMinor;
-    EnumerableSet.UintSet versionsSet;
-}
+import {VersionInfo} from "../types/VersionInfo.sol";
 
 struct StandardLiquidationParams {
     address liquidator;

@@ -16,6 +16,9 @@ fs_permissions = [{access = "read-write", path = "./"}]
 gas_limit = 9223372036854775807
 ffi = true
 
+# midas-v2 harness needs solc 0.8.34; build/test it via `--profile midas_fork`
+skip = ["*/midas-v2/**"]
+
 [lint]
 lint_on_build = false
 

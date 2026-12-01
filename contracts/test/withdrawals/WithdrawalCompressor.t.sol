@@ -26,7 +26,9 @@ import {
 import {
     TreehouseWithdrawalSubcompressor
 } from "../../compressors/subcompressors/withdrawal/TreehouseWithdrawalSubcompressor.sol";
-import {MidasGateway} from "@gearbox-protocol/integrations-v3/contracts/integrations/midas/MidasGateway.sol";
+import {
+    MidasRedemptionGateway
+} from "@gearbox-protocol/integrations-v3/contracts/integrations/midas/MidasRedemptionGateway.sol";
 import {MidasRedeemer} from "@gearbox-protocol/integrations-v3/contracts/integrations/midas/MidasRedeemer.sol";
 import {
     MidasRedemptionVaultPhantomToken
@@ -306,10 +308,10 @@ contract WithdrawalCompressorTest is Test {
         } else if (cType == "PHANTOM_TOKEN::MIDAS_REDEMPTION") {
             vm.warp(claimableAt + 1);
             address gateway = MidasRedemptionVaultPhantomToken(withdrawalPhantomToken).gateway();
-            address midasRedemptionVault = MidasGateway(gateway).midasRedemptionVault();
+            address midasRedemptionVault = MidasRedemptionGateway(gateway).midasRedemptionVault();
             address mTokenDataFeed = IMidasRedemptionVaultExt(midasRedemptionVault).mTokenDataFeed();
             uint256 mTokenRate = IMidasDataFeed(mTokenDataFeed).getDataInBase18();
-            address[] memory redeemers = MidasGateway(gateway).pendingRedeemers(creditAccount);
+            address[] memory redeemers = MidasRedemptionGateway(gateway).pendingRedeemers(creditAccount);
             for (uint256 i = 0; i < redeemers.length; ++i) {
                 uint256 requestId = MidasRedeemer(redeemers[i]).requestId();
                 vm.prank(0x2ACB4BdCbEf02f81BF713b696Ac26390d7f79A12);

@@ -25,13 +25,7 @@ import {
 import {WithdrawalLib} from "../types/WithdrawalInfo.sol";
 
 import {AP_WITHDRAWAL_COMPRESSOR} from "../libraries/Literals.sol";
-
-struct VersionInfo {
-    uint256 latest;
-    mapping(uint256 majorVersion => uint256) latestByMajor;
-    mapping(uint256 minorVersion => uint256) latestByMinor;
-    EnumerableSet.UintSet versionsSet;
-}
+import {VersionInfo} from "../types/VersionInfo.sol";
 
 contract WithdrawalCompressor is BaseCompressor, Ownable {
     using WithdrawalLib for WithdrawableAsset[];

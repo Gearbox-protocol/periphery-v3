@@ -11,10 +11,6 @@ import {MidasAccessControl} from "midas/access/MidasAccessControl.sol";
 
 import {MidasV2Deployer} from "./MidasV2Deployer.sol";
 
-interface IMidasLiveAccessControl {
-    function grantRole(bytes32 role, address account) external;
-}
-
 /// @notice Test harness: forks mainnet, then deploys via shared MidasV2Deployer.
 abstract contract MidasV2ForkBase is Test {
     uint256 internal constant ONE_HUNDRED_PERCENT = 10_000;
@@ -33,7 +29,7 @@ abstract contract MidasV2ForkBase is Test {
     bytes32 internal constant MFONE_GREENLISTED_ROLE = keccak256("GREENLISTED_ROLE");
     bytes32 internal constant MGLOBAL_GREENLISTED_ROLE = keccak256("M_GLOBAL_GREENLISTED_ROLE");
 
-    MidasAccessControl internal forkAc;
+    MidasAccessControl internal liveAc;
     DataFeed internal mglobalFeed;
     address internal requestRedeemer;
     address internal user;
@@ -48,7 +44,7 @@ abstract contract MidasV2ForkBase is Test {
 
         MidasV2Deployer.Deployment memory d = (new MidasV2Deployer()).deploy();
 
-        forkAc = MidasAccessControl(d.accessControl);
+        liveAc = MidasAccessControl(d.accessControl);
         mglobalFeed = DataFeed(d.mglobalFeed);
         requestRedeemer = d.requestRedeemer;
         mfoneDv = DepositVault(d.mfoneDv);
@@ -64,10 +60,8 @@ abstract contract MidasV2ForkBase is Test {
         deal(USDC, account, DEPOSIT_USDC_RAW);
 
         vm.startPrank(DEFAULT_ADMIN);
-        forkAc.grantRole(MGLOBAL_GREENLISTED_ROLE, account);
-        forkAc.grantRole(MFONE_GREENLISTED_ROLE, account);
-        IMidasLiveAccessControl(LIVE_AC).grantRole(MFONE_GREENLISTED_ROLE, account);
-        IMidasLiveAccessControl(LIVE_AC).grantRole(MGLOBAL_GREENLISTED_ROLE, account);
+        liveAc.grantRole(MGLOBAL_GREENLISTED_ROLE, account);
+        liveAc.grantRole(MFONE_GREENLISTED_ROLE, account);
         vm.stopPrank();
     }
 
