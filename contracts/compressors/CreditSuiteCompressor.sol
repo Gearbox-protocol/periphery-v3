@@ -100,7 +100,9 @@ contract CreditSuiteCompressor is BaseCompressor, ICreditSuiteCompressor {
 
         address degenNFT = ICreditFacadeV3(creditFacade).degenNFT();
 
-        result.degenNFTParams = degenNFT.getBaseParams("DEGEN_NFT::DEFAULT", address(0));
+        if (degenNFT != address(0)) {
+            result.degenNFTParams = degenNFT.getBaseParams("DEGEN_NFT::DEFAULT", address(0));
+        }
 
         result.botList = ICreditFacadeV3(creditFacade).botList();
 
