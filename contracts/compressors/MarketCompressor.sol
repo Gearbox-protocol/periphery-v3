@@ -56,7 +56,7 @@ import {BaseCompressor} from "./BaseCompressor.sol";
 contract MarketCompressor is BaseCompressor, IMarketCompressor {
     using BaseLib for address;
 
-    uint256 public constant override version = 3_11;
+    uint256 public constant override version = 3_10;
     bytes32 public constant override contractType = AP_MARKET_COMPRESSOR;
 
     address internal immutable _gaugeSerializer;
