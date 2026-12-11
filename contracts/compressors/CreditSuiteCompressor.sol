@@ -10,6 +10,7 @@ import {ICreditFacadeV3} from "@gearbox-protocol/core-v3/contracts/interfaces/IC
 import {ICreditManagerV3} from "@gearbox-protocol/core-v3/contracts/interfaces/ICreditManagerV3.sol";
 import {IAdapter} from "@gearbox-protocol/core-v3/contracts/interfaces/base/IAdapter.sol";
 
+import {IDegenNFTWithNext} from "../interfaces/IDegenNFTWithNext.sol";
 import {ICreditSuiteCompressor} from "../interfaces/ICreditSuiteCompressor.sol";
 
 import {BaseLib} from "../libraries/BaseLib.sol";
@@ -31,7 +32,7 @@ import {BaseCompressor} from "./BaseCompressor.sol";
 contract CreditSuiteCompressor is BaseCompressor, ICreditSuiteCompressor {
     using BaseLib for address;
 
-    uint256 public constant override version = 3_10;
+    uint256 public constant override version = 3_12;
     bytes32 public constant override contractType = AP_CREDIT_SUITE_COMPRESSOR;
 
     constructor(address addressProvider_) BaseCompressor(addressProvider_) {}
@@ -90,15 +91,17 @@ contract CreditSuiteCompressor is BaseCompressor, ICreditSuiteCompressor {
         ) = ICreditManagerV3(creditManager).fees();
     }
 
-    function getCreditFacadeState(address creditFacade)
-        public
-        view
-        override
-        returns (CreditFacadeState memory result)
-    {
+    function getCreditFacadeState(address creditFacade) public view override returns (CreditFacadeState memory result) {
         result.baseParams = creditFacade.getBaseParams("CREDIT_FACADE", address(0));
 
-        result.degenNFT = ICreditFacadeV3(creditFacade).degenNFT();
+        address degenNFT = ICreditFacadeV3(creditFacade).degenNFT();
+
+        result.degenNFTParams.baseParams = degenNFT.getBaseParams("DEGEN_NFT::DEFAULT", address(0));
+
+        try IDegenNFTWithNext(degenNFT).nextDegenNFT() returns (address nextDegenNFT) {
+            result.degenNFTParams.nextDegenNFTBaseParams = nextDegenNFT.getBaseParams("DEGEN_NFT::DEFAULT", address(0));
+        } catch {}
+
         result.botList = ICreditFacadeV3(creditFacade).botList();
 
         result.expirable = ICreditFacadeV3(creditFacade).expirable();
