@@ -15,9 +15,14 @@ struct CollateralToken {
     uint16 liquidationThreshold;
 }
 
+struct DegenNFTState {
+    BaseParams baseParams;
+    BaseParams nextDegenNFTBaseParams;
+}
+
 struct CreditFacadeState {
     BaseParams baseParams;
-    BaseParams degenNFTParams;
+    DegenNFTState degenNFTParams;
     address botList;
     bool expirable;
     uint40 expirationDate;
