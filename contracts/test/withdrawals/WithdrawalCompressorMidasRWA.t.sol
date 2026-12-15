@@ -130,6 +130,7 @@ contract WithdrawalCompressorTest is Test {
 
         lc.setSubcompressor(address(mls));
         lc.setLiquidatableTypeToCompressorType("PHANTOM_TOKEN::MIDAS_REDEMPTION", "GLOBAL::MIDAS_LIQ_SC");
+        lc.setLiquidatableTypeToCompressorType("PHANTOM_TOKEN::MIDAS_DEPOSIT", "GLOBAL::MIDAS_LIQ_SC");
 
         address[] memory allowedAdapters = ICreditConfiguratorV3(creditConfigurator).allowedAdapters();
 
@@ -157,8 +158,9 @@ contract WithdrawalCompressorTest is Test {
                 continue;
             }
 
-            uint256 amount = 500000 * 10 ** IERC20Metadata(token).decimals();
+            uint256 amount = 10_000 * 10 ** IERC20Metadata(token).decimals();
             deal(token, creditAccount, amount);
+            _fundRedemptionVaultLiquidity(withdrawalToken);
 
             RequestableWithdrawal memory requestableWithdrawal =
                 wc.getWithdrawalRequestResult(creditAccount, token, withdrawalToken, amount);
@@ -205,8 +207,11 @@ contract WithdrawalCompressorTest is Test {
             midasLiquidator = MidasRedemptionGateway(
                 MidasRedemptionVaultPhantomToken(withdrawalToken).gateway()
             ).transferMaster();
-            uint256 amount = 500000 * 10 ** IERC20Metadata(token).decimals();
-            deal(token, creditAccount, amount);
+            // Keep leftover mToken so Average+hybrid still has priced collateral after redeem
+            // (pending is excluded from phantom, and a zero-totalValue bad-debt path hits pool SafeCast).
+            uint256 amount = 10_000 * 10 ** IERC20Metadata(token).decimals();
+            deal(token, creditAccount, amount * 2);
+            _fundRedemptionVaultLiquidity(withdrawalToken);
 
             RequestableWithdrawal memory requestableWithdrawal =
                 wc.getWithdrawalRequestResult(creditAccount, token, withdrawalToken, amount);
@@ -218,51 +223,93 @@ contract WithdrawalCompressorTest is Test {
             IERC20(withdrawableAssets[i].underlying).balanceOf(creditAccount);
 
             {
-                // Sum all USDC-denominated outputs so hybrid delayed-only legs still clear minDebt.
-                uint256 collateralAmount;
-                for (uint256 o = 0; o < requestableWithdrawal.outputs.length; ++o) {
-                    collateralAmount += requestableWithdrawal.outputs[o].amount;
+                address priceOracle = ICreditManagerV3(creditManager).priceOracle();
+                // Prefer phantom; else leftover mToken (Average hybrid); else instant USDC.
+                address collateralToken;
+                if (IERC20(withdrawalToken).balanceOf(creditAccount) > 1) {
+                    collateralToken = withdrawalToken;
+                } else if (IERC20(token).balanceOf(creditAccount) > 1) {
+                    collateralToken = token;
+                } else {
+                    collateralToken = underlying;
                 }
-                uint256 debtAmount = collateralAmount
+                uint256 collateralBal = IERC20(collateralToken).balanceOf(creditAccount);
+                uint256 collateralInUnderlying = collateralToken == underlying
+                    ? collateralBal
+                    : IPriceOracleV3(priceOracle).convertFromUSD(
+                        IPriceOracleV3(priceOracle).convertToUSD(collateralBal, collateralToken), underlying
+                    );
+                require(collateralInUnderlying > 0, "no collateral to borrow against");
+                uint256 debtAmount = collateralInUnderlying
                     * (ICreditManagerV3(creditManager).liquidationThresholds(token) + 50) / 10000;
+                require(debtAmount > 1e6, "debt amount too small");
+
+                {
+                    address acl = ICreditConfiguratorV3(creditConfigurator).acl();
+                    address configurator = Ownable(acl).owner();
+                    vm.prank(configurator);
+                    ICreditConfiguratorV3(creditConfigurator).setDebtLimits(
+                        uint128(debtAmount / 2), uint128(debtAmount * 2)
+                    );
+                    vm.prank(configurator);
+                    ICreditConfiguratorV3(creditConfigurator).setMaxDebtPerBlockMultiplier(type(uint8).max);
+                    vm.roll(block.number + 1);
+                }
 
                 vm.prank(0x37305B1cD40574E4C5Ce33f8e8306Be057fD7341);
                 IERC20(withdrawableAssets[i].underlying).transfer(user, debtAmount * 5);
 
                 vm.startPrank(user);
                 IERC20(underlying).transfer(pool, debtAmount * 3);
-                IERC20(underlying).approve(midasLiquidator, type(uint256).max);
+                if (midasLiquidator != address(0)) {
+                    IERC20(underlying).approve(midasLiquidator, type(uint256).max);
+                }
                 vm.stopPrank();
 
-                MultiCall[] memory calls = new MultiCall[](2);
-                calls[0] = MultiCall({
-                    target: creditFacade, callData: abi.encodeCall(ICreditFacadeV3Multicall.increaseDebt, (debtAmount))
-                });
-                calls[1] = MultiCall({
-                    target: creditFacade,
-                    callData: abi.encodeCall(
-                        ICreditFacadeV3Multicall.updateQuota,
-                        (withdrawableAssets[i].withdrawalPhantomToken, int96(uint96(debtAmount * 2)), 0)
-                    )
-                });
+                // Fund CA with underlying for HF during increaseDebt.
+                vm.prank(0x37305B1cD40574E4C5Ce33f8e8306Be057fD7341);
+                IERC20(underlying).transfer(creditAccount, debtAmount * 2);
 
-                vm.prank(user);
-                ICreditFacadeV3(creditFacade).multicall(creditAccount, calls);
+                if (collateralToken == underlying) {
+                    MultiCall[] memory calls = new MultiCall[](1);
+                    calls[0] = MultiCall({
+                        target: creditFacade,
+                        callData: abi.encodeCall(ICreditFacadeV3Multicall.increaseDebt, (debtAmount))
+                    });
+                    vm.prank(user);
+                    ICreditFacadeV3(creditFacade).multicall(creditAccount, calls);
+                } else {
+                    MultiCall[] memory calls = new MultiCall[](2);
+                    calls[0] = MultiCall({
+                        target: creditFacade,
+                        callData: abi.encodeCall(ICreditFacadeV3Multicall.increaseDebt, (debtAmount))
+                    });
+                    calls[1] = MultiCall({
+                        target: creditFacade,
+                        callData: abi.encodeCall(
+                            ICreditFacadeV3Multicall.updateQuota,
+                            (collateralToken, int96(int256(debtAmount)), 0)
+                        )
+                    });
+                    vm.prank(user);
+                    ICreditFacadeV3(creditFacade).multicall(creditAccount, calls);
+                }
 
                 vm.roll(block.number + 1);
 
+                uint256 usdcBal = IERC20(underlying).balanceOf(creditAccount);
                 vm.prank(creditAccount);
-                IERC20(underlying).transfer(user, debtAmount);
+                IERC20(underlying).transfer(user, usdcBal);
             }
 
             {
-
                 address acl = ICreditConfiguratorV3(creditConfigurator).acl();
-
                 address configurator = Ownable(acl).owner();
 
                 vm.prank(configurator);
                 ICreditConfiguratorV3(creditConfigurator).setLiquidationThreshold(withdrawalToken, 0);
+                vm.prank(configurator);
+                ICreditConfiguratorV3(creditConfigurator).setLiquidationThreshold(token, 0);
             }
 
             address gateway = MidasRedemptionVaultPhantomToken(withdrawalToken).gateway();
@@ -282,20 +329,39 @@ contract WithdrawalCompressorTest is Test {
             MidasRedemptionGateway(gateway).pendingRedeemers(creditAccount);
             MidasRedemptionGateway(gateway).pendingRedeemers(user);
 
-            _fulfillWithdrawal(user, withdrawableAssets[i].withdrawalPhantomToken, requestableWithdrawal.claimableAt);
+            // Average+hybrid redeemers stay on the CA; transferable modes move them to the liquidator.
+            address fulfillAccount = MidasRedemptionGateway(gateway).pendingRedeemers(user).length > 0
+                ? user
+                : creditAccount;
+            _fulfillWithdrawal(fulfillAccount, withdrawableAssets[i].withdrawalPhantomToken, requestableWithdrawal.claimableAt);
 
             (ClaimableWithdrawal[] memory claimableWithdrawals,) =
-                wc.getExternalAccountCurrentWithdrawals(withdrawalToken, user);
+                wc.getExternalAccountCurrentWithdrawals(withdrawalToken, fulfillAccount);
 
             for (uint256 j = 0; j < claimableWithdrawals.length; ++j) {
                 address target = claimableWithdrawals[j].claimCalls[0].target;
                 bytes memory callData = claimableWithdrawals[j].claimCalls[0].callData;
-                vm.prank(user);
+                vm.prank(fulfillAccount);
                 target.call(callData);
             }
 
-            MidasRedemptionGateway(gateway).pendingRedeemers(user);
+            MidasRedemptionGateway(gateway).pendingRedeemers(fulfillAccount);
         }
+    }
+
+    function _fundRedemptionVaultLiquidity(address withdrawalPhantomToken) internal {
+        address gateway = MidasRedemptionVaultPhantomToken(withdrawalPhantomToken).gateway();
+        address midasRedemptionVault = MidasRedemptionGateway(gateway).midasRedemptionVault();
+        address tokenOut = MidasRedemptionVaultPhantomToken(withdrawalPhantomToken).underlying();
+        uint256 fundAmount = 1_000_000 * 10 ** IERC20Metadata(tokenOut).decimals();
+
+        vm.startPrank(0x37305B1cD40574E4C5Ce33f8e8306Be057fD7341);
+        IERC20(tokenOut).transfer(midasRedemptionVault, fundAmount);
+        address requestRedeemer = IMidasRedemptionVaultExt(midasRedemptionVault).requestRedeemer();
+        if (requestRedeemer != address(0)) {
+            IERC20(tokenOut).transfer(requestRedeemer, fundAmount);
+        }
+        vm.stopPrank();
     }
 
     function _fulfillWithdrawal(address forAccount, address withdrawalPhantomToken, uint256 claimableAt) public {
@@ -317,9 +383,11 @@ contract WithdrawalCompressorTest is Test {
                 vm.stopPrank();
 
                 uint256 requestId = MidasRedeemer(redeemers[i]).requestId();
+                // Average pricing mode mirrors vault `isAvgRate` settlement.
+                bool isAvgRate = uint8(MidasRedemptionGateway(gateway).pricingMode()) == 2;
                 // Fork-deployed vaults use DEFAULT_ADMIN as contract admin
                 vm.prank(0xd4195CF4df289a4748C1A7B6dDBE770e27bA1227);
-                IMidasRedemptionVaultExt(midasRedemptionVault).approveRequest(requestId, mTokenRate, false);
+                IMidasRedemptionVaultExt(midasRedemptionVault).approveRequest(requestId, mTokenRate, isAvgRate);
             }
         }
     }

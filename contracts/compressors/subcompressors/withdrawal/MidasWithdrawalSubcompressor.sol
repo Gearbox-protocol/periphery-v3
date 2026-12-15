@@ -24,7 +24,8 @@ import {
     IMidasRedemptionVault
 } from "@gearbox-protocol/integrations-v3/contracts/integrations/midas/interfaces/external/IMidasRedemptionVault.sol";
 import {
-    IMidasRedemptionGateway
+    IMidasRedemptionGateway,
+    MidasPricingMode
 } from "@gearbox-protocol/integrations-v3/contracts/integrations/midas/interfaces/IMidasRedemptionGateway.sol";
 import {
     IRedemptionLogger
@@ -209,6 +210,17 @@ contract MidasWithdrawalSubcompressor is IWithdrawalSubcompressor {
 
             uint256 instantAmountIn = amount * maxInstantShare / FEE_DENOMINATOR;
 
+            uint256 delayedAmount = _convertToDecimals(
+                mTokenRate * _applyFee(amount - instantAmountIn, _getDelayedFee(gateway, quoteToken)) / tokenOutRate,
+                quoteToken
+            );
+
+            // In `Average` mode hybrid pending is excluded from phantom collateral, so the delayed leg is reported
+            // as the eventual quote-token claim rather than as phantom-token collateral.
+            address delayedOutputToken = MidasRedemptionGateway(gateway).pricingMode() == MidasPricingMode.Average
+                ? quoteToken
+                : withdrawalToken;
+
             requestableWithdrawal.outputs = new WithdrawalOutput[](2);
             requestableWithdrawal.outputs[0] = WithdrawalOutput(
                 quoteToken,
@@ -218,15 +230,7 @@ contract MidasWithdrawalSubcompressor is IWithdrawalSubcompressor {
                     quoteToken
                 )
             );
-            requestableWithdrawal.outputs[1] = WithdrawalOutput(
-                withdrawalToken,
-                true,
-                _convertToDecimals(
-                    mTokenRate * _applyFee(amount - instantAmountIn, _getDelayedFee(gateway, quoteToken))
-                        / tokenOutRate,
-                    quoteToken
-                )
-            );
+            requestableWithdrawal.outputs[1] = WithdrawalOutput(delayedOutputToken, true, delayedAmount);
         }
 
         requestableWithdrawal.token = token;
@@ -248,6 +252,8 @@ contract MidasWithdrawalSubcompressor is IWithdrawalSubcompressor {
             block.timestamp + MidasRedemptionGateway(gateway).expectedRedemptionDuration();
     }
 
+    /// @dev Uses each redeemer's own `pendingTokenOutAmount()`, so hybrid pending in `Average` mode is still listed
+    ///      even though it is excluded from the phantom token balance.
     function _getPendingWithdrawals(address account, address gateway, bool isCreditAccount)
         internal
         view

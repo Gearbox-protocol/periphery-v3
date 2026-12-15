@@ -27,6 +27,9 @@ import {
     IMidasDepositGateway
 } from "@gearbox-protocol/integrations-v3/contracts/integrations/midas/interfaces/IMidasDepositGateway.sol";
 import {
+    MidasPricingMode
+} from "@gearbox-protocol/integrations-v3/contracts/integrations/midas/interfaces/IMidasRedemptionGateway.sol";
+import {
     IRedemptionLogger
 } from "@gearbox-protocol/integrations-v3/contracts/integrations/common/interfaces/IRedemptionLogger.sol";
 
@@ -62,7 +65,7 @@ uint256 constant FEE_DENOMINATOR = 1e4;
 contract MidasDepositSubcompressor is IDepositSubcompressor {
     using DepositLib for PendingDeposit[];
 
-    uint256 public constant version = 3_10;
+    uint256 public constant version = 3_15;
     bytes32 public constant contractType = "GLOBAL::MIDAS_DP_SC";
 
     function getDepositableAssets(address, address token) external view returns (DepositableAsset[] memory) {
@@ -208,6 +211,11 @@ contract MidasDepositSubcompressor is IDepositSubcompressor {
             uint256 amountE18 = _convertToBase18(amount, tokenIn);
             uint256 instantAmountInE18 = amountE18 * maxInstantShare / FEE_DENOMINATOR;
 
+            uint256 delayedAmount = _convertFromBase18(
+                tokenInRate * _applyFee(amountE18 - instantAmountInE18, _getDelayedFee(gateway, tokenIn)) / mTokenRate,
+                mToken
+            );
+
             requestableDeposit.outputs = new DepositOutput[](2);
             requestableDeposit.outputs[0] = DepositOutput(
                 mToken,
@@ -216,15 +224,7 @@ contract MidasDepositSubcompressor is IDepositSubcompressor {
                     tokenInRate * _applyFee(instantAmountInE18, _getInstantFee(gateway, tokenIn)) / mTokenRate, mToken
                 )
             );
-            requestableDeposit.outputs[1] = DepositOutput(
-                depositToken,
-                true,
-                _convertFromBase18(
-                    tokenInRate * _applyFee(amountE18 - instantAmountInE18, _getDelayedFee(gateway, tokenIn))
-                        / mTokenRate,
-                    mToken
-                )
-            );
+            requestableDeposit.outputs[1] = DepositOutput(depositToken, true, delayedAmount);
         }
 
         requestableDeposit.token = token;
